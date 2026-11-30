@@ -2044,6 +2044,22 @@ export class KickUserInterface extends AbstractUserInterface {
 		lastProcessedMessage.appendChild(messageTemplate)
 	}
 
+	/**
+	 * Kick wraps every chat message in a Tailwind group container. This used to be
+	 *  the unnamed `group` class but a Kick update renamed it to the named group
+	 *  `group/message`, so accept any group variant to survive such renames.
+	 *
+	 * Checks the class attribute string directly instead of iterating classList
+	 *  to avoid allocating an array for every rendered message.
+	 */
+	isChatMessageGroupEl(node: Element | null | undefined): node is HTMLElement {
+		if (!node) return false
+		const className = node.getAttribute('class')
+		if (className === null) return false
+		// Named groups are serialized as `group/<name>`, group-hover/... classes don't contain `group/`
+		return className.indexOf('group/') !== -1 || node.classList.contains('group')
+	}
+
 	renderChatMessage(messageNode: HTMLElement) {
 		const { settingsManager } = this.rootContext
 		const { emotesManager, usersManager } = this.session
@@ -2108,7 +2124,7 @@ export class KickUserInterface extends AbstractUserInterface {
 			<div id="chatroom-messages" class="relative h-full w-full overflow-y-auto contain-strict"> <--|| Scroll container ||
 				<div class="no-scrollbar relative"> <--|| Virtualized messages container ||
 						<div class="absolute inset-x-0 top-0" data-index="0" style="transform: translateY(...);"> <--|| Virtualized chat message row ||
-							<div class="group relative px-2 lg:px-3">
+							<div class="group/message relative px-2 lg:px-3"> <--|| Tailwind group wrapper, was `group` before, can be a named group ||
 								<div class="w-full min-w-0 shrink-0 rounded-lg px-2 break-words ..."> <--|| Chat message body wrapper ||
 										<div class="inline-flex max-w-full flex-nowrap items-baseline"> <--|| NEW: Header wrapper containing mod actions, timestamp, identity and separator ||
 											<div class="inline-flex" style="display: var(--chatroom-mod-actions-display);">
@@ -2162,7 +2178,7 @@ export class KickUserInterface extends AbstractUserInterface {
 		*/
 
 		// Message is chatroom history breaker "----- New messages -----"
-		if (!messageNode.children || !messageNode.firstElementChild!.classList.contains('group')) {
+		if (!messageNode.children || !this.isChatMessageGroupEl(messageNode.firstElementChild)) {
 			messageNode.classList.add('ntv__chat-message')
 			messageNode.classList.remove('ntv__chat-message--unrendered')
 
@@ -2193,10 +2209,10 @@ export class KickUserInterface extends AbstractUserInterface {
 		ntvIdentityWrapperEl.classList.add('ntv__chat-message__identity')
 
 		let groupElementNode: Element | null | undefined = messageNode.firstElementChild
-		if (!groupElementNode?.classList.contains('group'))
+		if (!this.isChatMessageGroupEl(groupElementNode))
 			groupElementNode = groupElementNode?.nextElementSibling
 
-		if (!groupElementNode?.classList.contains('group')) {
+		if (!this.isChatMessageGroupEl(groupElementNode)) {
 			messageNode.classList.remove('ntv__chat-message--unrendered')
 			error('KICK', 'UI', 'Chat message content wrapper node not found', messageNode)
 			return
