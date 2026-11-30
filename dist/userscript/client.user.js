@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name NipahTV
 // @namespace https://github.com/Xzensi/NipahTV
-// @version 1.5.119
+// @version 1.5.120
 // @author Xzensi
 // @description Better Kick and 7TV emote integration for Kick chat.
 // @match https://kick.com/*
@@ -12448,6 +12448,13 @@ var ColorComponent = class extends AbstractComponent {
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "1.5.120",
+    date: "2026-11-30",
+    description: `
+                  Fix: Kick website changes broke chat message rendering
+            `
+  },
+  {
     version: "1.5.119",
     date: "2026-11-12",
     description: `
@@ -24889,12 +24896,26 @@ var KickUserInterface = class extends AbstractUserInterface {
     }
     lastProcessedMessage.appendChild(messageTemplate);
   }
+  /**
+   * Kick wraps every chat message in a Tailwind group container. This used to be
+   *  the unnamed `group` class but a Kick update renamed it to the named group
+   *  `group/message`, so accept any group variant to survive such renames.
+   *
+   * Checks the class attribute string directly instead of iterating classList
+   *  to avoid allocating an array for every rendered message.
+   */
+  isChatMessageGroupEl(node) {
+    if (!node) return false;
+    const className = node.getAttribute("class");
+    if (className === null) return false;
+    return className.indexOf("group/") !== -1 || node.classList.contains("group");
+  }
   renderChatMessage(messageNode) {
     const { settingsManager } = this.rootContext;
     const { emotesManager, usersManager } = this.session;
     const { channelData } = this.session;
     const channelId = channelData.channelId;
-    if (!messageNode.children || !messageNode.firstElementChild.classList.contains("group")) {
+    if (!messageNode.children || !this.isChatMessageGroupEl(messageNode.firstElementChild)) {
       messageNode.classList.add("ntv__chat-message");
       messageNode.classList.remove("ntv__chat-message--unrendered");
       if (messageNode.firstElementChild?.classList.contains("items-center")) {
@@ -24919,9 +24940,9 @@ var KickUserInterface = class extends AbstractUserInterface {
     const ntvIdentityWrapperEl = document.createElement("div");
     ntvIdentityWrapperEl.classList.add("ntv__chat-message__identity");
     let groupElementNode = messageNode.firstElementChild;
-    if (!groupElementNode?.classList.contains("group"))
+    if (!this.isChatMessageGroupEl(groupElementNode))
       groupElementNode = groupElementNode?.nextElementSibling;
-    if (!groupElementNode?.classList.contains("group")) {
+    if (!this.isChatMessageGroupEl(groupElementNode)) {
       messageNode.classList.remove("ntv__chat-message--unrendered");
       error29("KICK", "UI", "Chat message content wrapper node not found", messageNode);
       return;
@@ -28017,7 +28038,7 @@ var BotrixExtension = class extends Extension {
 var logger39 = new Logger();
 var { log: log38, info: info36, error: error39 } = logger39.destruct();
 var NipahClient = class {
-  VERSION = "1.5.119";
+  VERSION = "1.5.120";
   ENV_VARS = {
     LOCAL_RESOURCE_ROOT: "http://localhost:3010/",
     // GITHUB_ROOT: 'https://github.com/Xzensi/NipahTV/raw/master',
