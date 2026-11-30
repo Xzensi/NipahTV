@@ -4,6 +4,13 @@ export const CHANGELOG: {
 	description: string
 }[] = [
       {
+		version: '1.5.120',
+		date: '2026-11-30',
+		description: `
+                  Fix: Kick website changes broke chat message rendering
+            `
+	},
+      {
 		version: '1.5.119',
 		date: '2026-11-12',
 		description: `
