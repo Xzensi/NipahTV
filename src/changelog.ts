@@ -4,6 +4,17 @@ export const CHANGELOG: {
 	description: string
 }[] = [
       {
+		version: '1.5.121',
+		date: '2026-12-19',
+		description: `
+                  Fix: Kick website changes caused emote menu button to be hidden
+                  Fix: Kick website changes changed submit button looks
+                  Fix: Caret selections of emotes in chat input does not show selection highlighting
+                  Fix: Caret emote selection not behaving correctly
+                  Fix: Cursor caret selection on emotes not working in Chrome
+            `
+	},
+      {
 		version: '1.5.120',
 		date: '2026-11-30',
 		description: `
