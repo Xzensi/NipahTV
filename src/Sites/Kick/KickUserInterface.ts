@@ -470,7 +470,8 @@ export class KickUserInterface extends AbstractUserInterface {
 		const abortSignal = abortController.signal
 
 		const footerSelector = '#chatroom-footer > .z-common:not(.absolute)' //'#channel-chatroom > div > div > .z-common:not(.absolute)'
-		const footerBottomBarSelector = `${footerSelector} > div.flex > .flex.items-center > div.ml-auto`
+
+		const footerBottomBarSelector = `${footerSelector} div:has(> button[aria-label="Chat settings"]), ${footerSelector} div.ml-auto.flex.items-center`
 
 		// Wait for chat footer to load before we insert our component
 		waitForElements([footerBottomBarSelector], 15_000, abortSignal)
@@ -1034,14 +1035,21 @@ export class KickUserInterface extends AbstractUserInterface {
 			element.remove()
 		})
 
-		const submitButtonEl = (this.elm.submitButton = document.createElement('button'))
-		submitButtonEl.classList.add('ntv__submit-button', 'disabled')
-		submitButtonEl.textContent = 'Chat'
+		const submitButtonEl = (this.elm.submitButton = kickSubmitButtonEl.cloneNode(true) as HTMLElement)
+		submitButtonEl.removeAttribute('id')
+		submitButtonEl.classList.add('ntv__submit-button')
 
 		this.elm.originalSubmitButton = kickSubmitButtonEl
-		// kickSubmitButtonEl.style.setProperty('display', 'none', 'important')
 		kickSubmitButtonEl.before(submitButtonEl)
-		// kickSubmitButtonEl.remove()
+
+		// Kick hides its send button with zero width while the chat input is empty
+		const kickSubmitButtonEmptyClasses = ['invisible', 'w-0', 'overflow-hidden', 'opacity-0']
+		const syncSubmitButtonEmptyState = (isEmpty: boolean) => {
+			for (const className of kickSubmitButtonEmptyClasses) {
+				submitButtonEl.classList.toggle(className, isEmpty)
+			}
+		}
+		syncSubmitButtonEmptyState(inputController.contentEditableEditor.isInputEmpty())
 
 		submitButtonEl.addEventListener('click', event =>
 			this.submitButtonPriorityEventTarget.dispatchEvent(event)
@@ -1049,13 +1057,7 @@ export class KickUserInterface extends AbstractUserInterface {
 		this.submitButtonPriorityEventTarget.addEventListener('click', 10, () => this.submitInput(false))
 
 		inputController.addEventListener('is_empty', 10, (event: CustomEvent) => {
-			if (event.detail.isEmpty) {
-				submitButtonEl.setAttribute('disabled', '')
-				submitButtonEl.classList.add('disabled')
-			} else {
-				submitButtonEl.removeAttribute('disabled')
-				submitButtonEl.classList.remove('disabled')
-			}
+			syncSubmitButtonEmptyState(event.detail.isEmpty)
 		})
 
 		// Observe for changes to reinsert our components if they get removed
@@ -1086,7 +1088,9 @@ export class KickUserInterface extends AbstractUserInterface {
 				if (kickSubmitButtonEl) {
 					log('KICK', 'UI', 'Footer bottom bar found, reinjecting emote menu button..')
 
+					this.elm.originalSubmitButton = kickSubmitButtonEl as HTMLElement
 					kickSubmitButtonEl.before(submitButtonEl)
+					syncSubmitButtonEmptyState(inputController.contentEditableEditor.isInputEmpty())
 					panicCounter++
 					schedulePanicReset()
 				}
