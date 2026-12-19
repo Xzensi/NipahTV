@@ -4,6 +4,12 @@ const logger = new Logger()
 const { log, info, error } = logger.destruct()
 
 export class Caret {
+	static getComponentFromNode(node: Node | null | undefined): HTMLElement | null {
+		if (!node) return null
+		const element = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement
+		return (element?.closest('.ntv__input-component') as HTMLElement | null) || null
+	}
+
 	static moveCaretTo(container: Node, offset: number) {
 		const selection = window.getSelection()
 		if (!selection || !selection.rangeCount) return
@@ -17,7 +23,8 @@ export class Caret {
 
 	static collapseToEndOfNode(node: Node) {
 		const selection = window.getSelection()
-		if (!selection) return error('CORE', 'UI', 'Unable to get selection, cannot collapse to end of node', node)
+		if (!selection)
+			return error('CORE', 'UI', 'Unable to get selection, cannot collapse to end of node', node)
 
 		const range = document.createRange()
 		if (node instanceof Text) {

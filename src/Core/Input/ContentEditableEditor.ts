@@ -72,6 +72,15 @@ export class ContentEditableEditor {
 	private emotesInMessage: Set<string> = new Set()
 	private hasMouseDown = false
 	private hasUnprocessedContentChanges = false
+	private emoteDragState: {
+		startX: number
+		startY: number
+		componentIndex: number
+		anchorOffset: number
+		moved: boolean
+	} | null = null
+	private handleEmoteDragMoveBound: (event: MouseEvent) => void
+	private handleEmoteDragEndBound: (event: MouseEvent) => void
 
 	constructor(
 		rootContext: RootContext,
@@ -92,9 +101,12 @@ export class ContentEditableEditor {
 		this.inputNode = contentEditableEl satisfies ElementContentEditable
 
 		this.processInputContentDebounce = debounce(this.processInputContent.bind(this), 25)
+		this.handleEmoteDragMoveBound = this.handleEmoteDragMove.bind(this)
+		this.handleEmoteDragEndBound = this.handleEmoteDragEnd.bind(this)
 	}
 
 	destroy() {
+		this.endEmoteDrag()
 		if (this.inputNode) this.inputNode.remove()
 	}
 
@@ -337,10 +349,153 @@ export class ContentEditableEditor {
 
 	handleMouseDown(event: MouseEvent) {
 		this.hasMouseDown = true
+
+		if (event.button !== 0) return
+
+		const componentNode = Caret.getComponentFromNode(event.target as Node)
+		if (!componentNode || !this.inputNode.contains(componentNode)) return
+
+		// Chromium does not start a selection drag when mousedown begins inside a
+		//  contenteditable="false" element (the emote component body), so handle it manually
+		event.preventDefault()
+
+		if (document.activeElement !== this.inputNode) this.inputNode.focus()
+
+		const componentIndex = Array.from(this.inputNode.childNodes).indexOf(componentNode)
+		if (componentIndex === -1) return
+
+		const componentRect = componentNode.getBoundingClientRect()
+		const anchorOffset =
+			event.clientX < componentRect.left + componentRect.width / 2 ? componentIndex : componentIndex + 1
+
+		const selection = document.getSelection()
+		if (selection) {
+			selection.removeAllRanges()
+			selection.setBaseAndExtent(this.inputNode, anchorOffset, this.inputNode, anchorOffset)
+		}
+
+		this.emoteDragState = {
+			startX: event.clientX,
+			startY: event.clientY,
+			componentIndex,
+			anchorOffset,
+			moved: false
+		}
+		document.addEventListener('mousemove', this.handleEmoteDragMoveBound)
+		document.addEventListener('mouseup', this.handleEmoteDragEndBound)
 	}
 
 	handleMouseUp(event: MouseEvent) {
 		this.hasMouseDown = false
+		this.endEmoteDrag()
+	}
+
+	private handleEmoteDragMove(event: MouseEvent) {
+		const dragState = this.emoteDragState
+		if (!dragState) return
+
+		if ((event.buttons & 1) === 0) {
+			this.hasMouseDown = false
+			this.endEmoteDrag()
+			return
+		}
+
+		if (!dragState.moved) {
+			if (
+				Math.abs(event.clientX - dragState.startX) < 3 &&
+				Math.abs(event.clientY - dragState.startY) < 3
+			) {
+				return
+			}
+
+			dragState.moved = true
+			// Choose anchor by drag direction so dragging from an emote always includes that emote
+			dragState.anchorOffset =
+				event.clientX >= dragState.startX ? dragState.componentIndex : dragState.componentIndex + 1
+
+			const selection = document.getSelection()
+			if (selection) {
+				selection.removeAllRanges()
+				selection.setBaseAndExtent(
+					this.inputNode,
+					dragState.anchorOffset,
+					this.inputNode,
+					dragState.anchorOffset
+				)
+			}
+		}
+
+		const selection = document.getSelection()
+		if (!selection) return
+
+		const target = this.resolveSelectionTargetFromPoint(event.clientX, event.clientY)
+		if (selection.focusNode === target.node && selection.focusOffset === target.offset) return
+
+		selection.extend(target.node, target.offset)
+	}
+
+	private handleEmoteDragEnd(event: MouseEvent) {
+		this.hasMouseDown = false
+		this.endEmoteDrag()
+	}
+
+	private endEmoteDrag() {
+		this.emoteDragState = null
+		document.removeEventListener('mousemove', this.handleEmoteDragMoveBound)
+		document.removeEventListener('mouseup', this.handleEmoteDragEndBound)
+	}
+
+	private resolveSelectionTargetFromPoint(x: number, y: number): { node: Node; offset: number } {
+		const { inputNode } = this
+		const inputRect = inputNode.getBoundingClientRect()
+
+		let node: Node | null = null
+		let offset = 0
+
+		const caretDocument = document as Document & {
+			caretPositionFromPoint?: (
+				x: number,
+				y: number
+			) => {
+				offsetNode: Node
+				offset: number
+			} | null
+		}
+
+		if (typeof caretDocument.caretPositionFromPoint === 'function') {
+			const position = caretDocument.caretPositionFromPoint(x, y)
+			if (position?.offsetNode) {
+				node = position.offsetNode
+				offset = position.offset
+			}
+		}
+
+		if (!node && typeof caretDocument.caretRangeFromPoint === 'function') {
+			const range = caretDocument.caretRangeFromPoint(x, y)
+			if (range) {
+				node = range.startContainer
+				offset = range.startOffset
+			}
+		}
+
+		if (!node || (node !== inputNode && !inputNode.contains(node))) {
+			return {
+				node: inputNode,
+				offset: y > inputRect.bottom || x > inputRect.right ? inputNode.childNodes.length : 0
+			}
+		}
+
+		const componentNode = Caret.getComponentFromNode(node)
+		if (componentNode && componentNode !== inputNode) {
+			const componentIndex = Array.from(inputNode.childNodes).indexOf(componentNode)
+			if (componentIndex === -1) return { node: inputNode, offset: 0 }
+
+			const componentRect = componentNode.getBoundingClientRect()
+			const beforeComponent = x < componentRect.left + componentRect.width / 2
+			return { node: inputNode, offset: beforeComponent ? componentIndex : componentIndex + 1 }
+		}
+
+		return { node, offset }
 	}
 
 	handleKeyUp(event: KeyboardEvent) {
@@ -392,7 +547,7 @@ export class ContentEditableEditor {
 		if (!selection || !selection.rangeCount) return
 
 		const { focusNode } = selection
-		if (focusNode?.parentElement?.classList.contains('ntv__input-component')) {
+		if (Caret.getComponentFromNode(focusNode)) {
 			event.preventDefault()
 			this.hasUnprocessedContentChanges = true
 			return this.insertText(' ')
@@ -436,14 +591,14 @@ export class ContentEditableEditor {
 		const { inputNode } = this
 		const direction = event.key === 'ArrowRight'
 
-		const isFocusInComponent =
-			selection.focusNode?.parentElement?.classList.contains('ntv__input-component')
+		const focusComponentNode = Caret.getComponentFromNode(focusNode)
+		const isFocusInComponent = !!focusComponentNode
 
 		// NOTE: selection.modify() will trigger selectionchange event, so no need for `this.adjustSelection()`
 
 		if (isFocusInComponent) {
-			const component = focusNode!.parentElement as HTMLElement
-			const isRightSideOfComp = !focusNode!.nextSibling
+			const component = focusComponentNode!
+			const isRightSideOfComp = !focusNode!.nextSibling || focusNode!.parentElement !== component
 
 			if ((!isRightSideOfComp && direction) || (isRightSideOfComp && !direction)) {
 				event.shiftKey
@@ -668,7 +823,7 @@ export class ContentEditableEditor {
 		if (!selection || !selection.rangeCount) return error('CORE', 'EDITOR', 'No ranges found in selection')
 
 		const { focusNode, focusOffset } = selection
-		if (focusNode === inputNode && focusOffset === 0) {
+		if (selection.isCollapsed && focusNode === inputNode && focusOffset === 0) {
 			event.preventDefault()
 			return
 		}
@@ -688,9 +843,13 @@ export class ContentEditableEditor {
 
 		let range = selection.getRangeAt(0)
 
-		// Selection focus is inside component
-		if (range.startContainer.parentElement?.classList.contains('ntv__input-component')) {
-			this.adjustSelectionForceOutOfComponent(selection)
+		// Selection endpoint is inside component
+		if (
+			Caret.getComponentFromNode(range.startContainer) ||
+			Caret.getComponentFromNode(range.endContainer)
+		) {
+			if (selection.isCollapsed) this.adjustSelectionForceOutOfComponent(selection)
+			else this.adjustSelection()
 			range = selection.getRangeAt(0)
 		}
 
@@ -723,6 +882,15 @@ export class ContentEditableEditor {
 			rangeIncludesComponent = true
 		}
 
+		// Selection holds only components or starts/ends right next to text nodes, but contains components inbetween
+		if (
+			!rangeIncludesComponent &&
+			!range.collapsed &&
+			range.cloneContents().querySelector('.ntv__input-component')
+		) {
+			rangeIncludesComponent = true
+		}
+
 		if (rangeIncludesComponent) {
 			event.preventDefault()
 			range.deleteContents()
@@ -742,8 +910,14 @@ export class ContentEditableEditor {
 
 		let range = selection.getRangeAt(0)
 
-		// Selection focus is inside component
-		this.adjustSelectionForceOutOfComponent(selection)
+		// Selection endpoint is inside component
+		if (
+			Caret.getComponentFromNode(selection.focusNode) ||
+			Caret.getComponentFromNode(selection.anchorNode)
+		) {
+			if (selection.isCollapsed) this.adjustSelectionForceOutOfComponent(selection)
+			else this.adjustSelection()
+		}
 		range = selection.getRangeAt(0)
 
 		const { startContainer, endContainer, collapsed, startOffset, endOffset } = range
@@ -777,6 +951,15 @@ export class ContentEditableEditor {
 			rangeIncludesComponent = true
 		}
 
+		// Selection holds only components or starts/ends right next to text nodes, but contains components inbetween
+		if (
+			!rangeIncludesComponent &&
+			!collapsed &&
+			range.cloneContents().querySelector('.ntv__input-component')
+		) {
+			rangeIncludesComponent = true
+		}
+
 		if (rangeIncludesComponent) {
 			event.preventDefault()
 			range.deleteContents()
@@ -802,19 +985,29 @@ export class ContentEditableEditor {
 		//  and zero-width space, push the caret out of the component on other side.
 		if (selection.isCollapsed) {
 			const { startContainer, startOffset } = selection.getRangeAt(0)
+			const componentNode = Caret.getComponentFromNode(startContainer)
 
-			if (!startContainer.parentElement?.classList.contains('ntv__input-component')) return
+			if (!componentNode) return
 
-			const nextSibling = startContainer.nextSibling
-			const prevSibling = startContainer.previousSibling
+			// Caret is in one of the component's zero-width space text nodes
+			if (startContainer.nodeType === Node.TEXT_NODE && startContainer.parentElement === componentNode) {
+				const nextSibling = startContainer.nextSibling
+				const prevSibling = startContainer.previousSibling
 
-			if (!nextSibling && startOffset === 0) {
-				const prevZWSP = prevSibling?.previousSibling
-				if (prevZWSP) selection.collapse(prevZWSP, 0)
-			} else if (startOffset === 1) {
-				const nextZWSP = nextSibling?.nextSibling
-				if (nextZWSP) selection.collapse(nextZWSP, 1)
+				if (!nextSibling && startOffset === 0) {
+					const prevZWSP = prevSibling?.previousSibling
+					if (prevZWSP) selection.collapse(prevZWSP, 0)
+				} else if (startOffset === 1) {
+					const nextZWSP = nextSibling?.nextSibling
+					if (nextZWSP) selection.collapse(nextZWSP, 1)
+				}
+				return
 			}
+
+			// Caret somehow landed inside the component's non-editable content (e.g. browser placed it on the emote image)
+			const componentIndex = Array.from(inputNode.childNodes).indexOf(componentNode)
+			if (componentIndex === -1) return
+			selection.collapse(inputNode, componentIndex + 1)
 		}
 
 		// If anchor and focus are not collapsed, it means the user is trying to make a selection
@@ -823,55 +1016,64 @@ export class ContentEditableEditor {
 			const { focusNode, focusOffset, anchorNode, anchorOffset } = selection
 			const { hasMouseDown } = this
 
-			const isFocusInComponent = focusNode?.parentElement?.classList.contains('ntv__input-component')
-			const isAnchorInComponent = anchorNode?.parentElement?.classList.contains('ntv__input-component')
+			const focusComponentNode = Caret.getComponentFromNode(focusNode)
+			const anchorComponentNode = Caret.getComponentFromNode(anchorNode)
+			const focusComponentIndex = focusComponentNode
+				? Array.from(inputNode.childNodes).indexOf(focusComponentNode)
+				: -1
+			const anchorComponentIndex = anchorComponentNode
+				? Array.from(inputNode.childNodes).indexOf(anchorComponentNode)
+				: -1
+
+			if (focusComponentIndex === -1 && anchorComponentIndex === -1) return
+
+			let anchorIsBeforeFocus = true
+			if (anchorNode && focusNode) {
+				try {
+					const anchorRange = document.createRange()
+					anchorRange.setStart(anchorNode, anchorOffset)
+					const focusRange = document.createRange()
+					focusRange.setStart(focusNode, focusOffset)
+					anchorIsBeforeFocus = anchorRange.compareBoundaryPoints(Range.START_TO_START, focusRange) <= 0
+				} catch (err) {}
+			}
 
 			let adjustedFocusOffset = null,
 				adjustedAnchorOffset = null
 
-			if (isFocusInComponent) {
-				const componentIndex = Array.from(inputNode.childNodes).indexOf(
-					focusNode?.parentElement as HTMLElement
-				)
-				if (focusNode?.nextSibling) {
-					if (hasMouseDown) {
-						adjustedFocusOffset = componentIndex
-					} else {
-						if (focusOffset === 0) {
-							adjustedFocusOffset = componentIndex
+			if (focusComponentIndex !== -1) {
+				const isComponentTextNode =
+					focusNode?.nodeType === Node.TEXT_NODE && focusNode.parentElement === focusComponentNode
+
+				if (isComponentTextNode) {
+					if (focusNode?.nextSibling) {
+						if (hasMouseDown) {
+							adjustedFocusOffset = focusComponentIndex
 						} else {
-							adjustedFocusOffset = componentIndex + 1
+							adjustedFocusOffset = focusOffset === 0 ? focusComponentIndex : focusComponentIndex + 1
+						}
+					} else {
+						if (hasMouseDown) {
+							adjustedFocusOffset = focusComponentIndex + 1
+						} else {
+							adjustedFocusOffset = focusOffset === 0 ? focusComponentIndex : focusComponentIndex + 1
 						}
 					}
 				} else {
-					if (hasMouseDown) {
-						adjustedFocusOffset = componentIndex + 1
-					} else {
-						if (focusOffset === 0) {
-							adjustedFocusOffset = componentIndex
-						} else {
-							adjustedFocusOffset = componentIndex + 1
-						}
-					}
+					// Focus landed inside the component's non-editable content (e.g. browser placed it on the emote image)
+					adjustedFocusOffset = anchorIsBeforeFocus ? focusComponentIndex + 1 : focusComponentIndex
 				}
 			}
 
-			if (isAnchorInComponent) {
-				const componentIndex = Array.from(inputNode.childNodes).indexOf(
-					anchorNode?.parentElement as HTMLElement
-				)
-				if (anchorNode?.nextSibling) {
-					if (anchorOffset === 0) {
-						adjustedAnchorOffset = componentIndex
-					} else {
-						adjustedAnchorOffset = componentIndex + 1
-					}
+			if (anchorComponentIndex !== -1) {
+				const isComponentTextNode =
+					anchorNode?.nodeType === Node.TEXT_NODE && anchorNode.parentElement === anchorComponentNode
+
+				if (isComponentTextNode) {
+					adjustedAnchorOffset = anchorOffset === 0 ? anchorComponentIndex : anchorComponentIndex + 1
 				} else {
-					if (anchorOffset === 0) {
-						adjustedAnchorOffset = componentIndex
-					} else {
-						adjustedAnchorOffset = componentIndex + 1
-					}
+					// Anchor landed inside the component's non-editable content (e.g. browser placed it on the emote image)
+					adjustedAnchorOffset = anchorIsBeforeFocus ? anchorComponentIndex : anchorComponentIndex + 1
 				}
 			}
 
@@ -879,6 +1081,8 @@ export class ContentEditableEditor {
 				selection.setBaseAndExtent(inputNode, adjustedAnchorOffset, inputNode, adjustedFocusOffset)
 			} else if (adjustedFocusOffset !== null) {
 				selection.extend(inputNode, adjustedFocusOffset)
+			} else if (adjustedAnchorOffset !== null && focusNode) {
+				selection.setBaseAndExtent(inputNode, adjustedAnchorOffset, focusNode, focusOffset)
 			}
 		}
 	}
@@ -889,9 +1093,9 @@ export class ContentEditableEditor {
 
 		const { inputNode } = this
 		const { focusNode, focusOffset } = selection
-		const componentNode = focusNode?.parentElement as HTMLElement
+		const componentNode = Caret.getComponentFromNode(focusNode)
 
-		if (!componentNode || !componentNode.classList.contains('ntv__input-component')) {
+		if (!componentNode) {
 			return
 		}
 
@@ -941,11 +1145,20 @@ export class ContentEditableEditor {
 
 		let range
 		if (selection.rangeCount) {
+			const currentRange = selection.getRangeAt(0)
+			if (
+				Caret.getComponentFromNode(currentRange.startContainer) ||
+				Caret.getComponentFromNode(currentRange.endContainer)
+			) {
+				if (selection.isCollapsed) this.adjustSelectionForceOutOfComponent(selection)
+				else this.adjustSelection()
+			}
+
 			const { focusNode, anchorNode } = selection
-			const componentNode = focusNode?.parentElement as HTMLElement
+			const componentNode = Caret.getComponentFromNode(focusNode)
 
 			// Adjust the selection if the focus is inside a component
-			if (focusNode && componentNode && componentNode.classList.contains('ntv__input-component')) {
+			if (focusNode && componentNode) {
 				const componentIndex = Array.from(inputNode.childNodes).indexOf(componentNode)
 				if (focusNode.nextSibling) {
 					if (selection.isCollapsed) {
@@ -1008,11 +1221,20 @@ export class ContentEditableEditor {
 		}
 
 		const { inputNode } = this
+		const currentRange = selection.getRangeAt(0)
+		if (
+			Caret.getComponentFromNode(currentRange.startContainer) ||
+			Caret.getComponentFromNode(currentRange.endContainer)
+		) {
+			if (selection.isCollapsed) this.adjustSelectionForceOutOfComponent(selection)
+			else this.adjustSelection()
+		}
+
 		const { focusNode, focusOffset } = selection
-		const componentNode = focusNode?.parentElement as HTMLElement
+		const componentNode = Caret.getComponentFromNode(focusNode)
 
 		// Adjust the selection if the focus is inside a component
-		if (focusNode && componentNode && componentNode.classList.contains('ntv__input-component')) {
+		if (focusNode && componentNode) {
 			const componentIndex = Array.from(inputNode.childNodes).indexOf(componentNode)
 			if (focusNode.nextSibling) {
 				if (selection.isCollapsed) {
@@ -1067,11 +1289,20 @@ export class ContentEditableEditor {
 			return
 		}
 
+		const currentRange = selection.getRangeAt(0)
+		if (
+			Caret.getComponentFromNode(currentRange.startContainer) ||
+			Caret.getComponentFromNode(currentRange.endContainer)
+		) {
+			if (selection.isCollapsed) this.adjustSelectionForceOutOfComponent(selection)
+			else this.adjustSelection()
+		}
+
 		const { focusNode, focusOffset } = selection
-		const componentNode = focusNode?.parentElement as HTMLElement
+		const componentNode = Caret.getComponentFromNode(focusNode)
 
 		// Adjust the selection if the focus is inside a component
-		if (focusNode && componentNode && componentNode.classList.contains('ntv__input-component')) {
+		if (focusNode && componentNode) {
 			const componentIndex = Array.from(inputNode.childNodes).indexOf(componentNode)
 			if (focusNode.nextSibling) {
 				if (selection.isCollapsed) {

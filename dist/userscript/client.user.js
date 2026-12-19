@@ -1,12 +1,12 @@
 // ==UserScript==
 // @name NipahTV
 // @namespace https://github.com/Xzensi/NipahTV
-// @version 1.5.120
+// @version 1.5.121
 // @author Xzensi
 // @description Better Kick and 7TV emote integration for Kick chat.
 // @match https://kick.com/*
 // @match https://dashboard.kick.com/*
-// @resource KICK_CSS https://raw.githubusercontent.com/Xzensi/NipahTV/master/dist/userscript/kick-be86b44c.min.css
+// @resource KICK_CSS https://raw.githubusercontent.com/Xzensi/NipahTV/master/dist/userscript/kick-4b94b1eb.min.css
 // @supportURL https://github.com/Xzensi/NipahTV
 // @homepageURL https://github.com/Xzensi/NipahTV
 // @downloadURL https://raw.githubusercontent.com/Xzensi/NipahTV/master/dist/userscript/client.user.js
@@ -12448,6 +12448,17 @@ var ColorComponent = class extends AbstractComponent {
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "1.5.121",
+    date: "2026-12-19",
+    description: `
+                  Fix: Kick website changes caused emote menu button to be hidden
+                  Fix: Kick website changes changed submit button looks
+                  Fix: Caret selections of emotes in chat input does not show selection highlighting
+                  Fix: Caret emote selection not behaving correctly
+                  Fix: Cursor caret selection on emotes not working in Chrome
+            `
+  },
+  {
     version: "1.5.120",
     date: "2026-11-30",
     description: `
@@ -19063,6 +19074,11 @@ var DOMEventManager = class {
 var logger18 = new Logger();
 var { log: log17, info: info15, error: error18 } = logger18.destruct();
 var Caret = class {
+  static getComponentFromNode(node) {
+    if (!node) return null;
+    const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+    return element?.closest(".ntv__input-component") || null;
+  }
   static moveCaretTo(container, offset) {
     const selection = window.getSelection();
     if (!selection || !selection.rangeCount) return;
@@ -19073,7 +19089,8 @@ var Caret = class {
   }
   static collapseToEndOfNode(node) {
     const selection = window.getSelection();
-    if (!selection) return error18("CORE", "UI", "Unable to get selection, cannot collapse to end of node", node);
+    if (!selection)
+      return error18("CORE", "UI", "Unable to get selection, cannot collapse to end of node", node);
     const range = document.createRange();
     if (node instanceof Text) {
       const offset = node.textContent ? node.textContent.length : 0;
@@ -20554,6 +20571,9 @@ var ContentEditableEditor = class {
   emotesInMessage = /* @__PURE__ */ new Set();
   hasMouseDown = false;
   hasUnprocessedContentChanges = false;
+  emoteDragState = null;
+  handleEmoteDragMoveBound;
+  handleEmoteDragEndBound;
   constructor(rootContext, session, {
     messageHistory,
     clipboard
@@ -20564,8 +20584,11 @@ var ContentEditableEditor = class {
     this.clipboard = clipboard;
     this.inputNode = contentEditableEl;
     this.processInputContentDebounce = debounce(this.processInputContent.bind(this), 25);
+    this.handleEmoteDragMoveBound = this.handleEmoteDragMove.bind(this);
+    this.handleEmoteDragEndBound = this.handleEmoteDragEnd.bind(this);
   }
   destroy() {
+    this.endEmoteDrag();
     if (this.inputNode) this.inputNode.remove();
   }
   getInputNode() {
@@ -20743,9 +20766,109 @@ var ContentEditableEditor = class {
   }
   handleMouseDown(event) {
     this.hasMouseDown = true;
+    if (event.button !== 0) return;
+    const componentNode = Caret.getComponentFromNode(event.target);
+    if (!componentNode || !this.inputNode.contains(componentNode)) return;
+    event.preventDefault();
+    if (document.activeElement !== this.inputNode) this.inputNode.focus();
+    const componentIndex = Array.from(this.inputNode.childNodes).indexOf(componentNode);
+    if (componentIndex === -1) return;
+    const componentRect = componentNode.getBoundingClientRect();
+    const anchorOffset = event.clientX < componentRect.left + componentRect.width / 2 ? componentIndex : componentIndex + 1;
+    const selection = document.getSelection();
+    if (selection) {
+      selection.removeAllRanges();
+      selection.setBaseAndExtent(this.inputNode, anchorOffset, this.inputNode, anchorOffset);
+    }
+    this.emoteDragState = {
+      startX: event.clientX,
+      startY: event.clientY,
+      componentIndex,
+      anchorOffset,
+      moved: false
+    };
+    document.addEventListener("mousemove", this.handleEmoteDragMoveBound);
+    document.addEventListener("mouseup", this.handleEmoteDragEndBound);
   }
   handleMouseUp(event) {
     this.hasMouseDown = false;
+    this.endEmoteDrag();
+  }
+  handleEmoteDragMove(event) {
+    const dragState = this.emoteDragState;
+    if (!dragState) return;
+    if ((event.buttons & 1) === 0) {
+      this.hasMouseDown = false;
+      this.endEmoteDrag();
+      return;
+    }
+    if (!dragState.moved) {
+      if (Math.abs(event.clientX - dragState.startX) < 3 && Math.abs(event.clientY - dragState.startY) < 3) {
+        return;
+      }
+      dragState.moved = true;
+      dragState.anchorOffset = event.clientX >= dragState.startX ? dragState.componentIndex : dragState.componentIndex + 1;
+      const selection2 = document.getSelection();
+      if (selection2) {
+        selection2.removeAllRanges();
+        selection2.setBaseAndExtent(
+          this.inputNode,
+          dragState.anchorOffset,
+          this.inputNode,
+          dragState.anchorOffset
+        );
+      }
+    }
+    const selection = document.getSelection();
+    if (!selection) return;
+    const target = this.resolveSelectionTargetFromPoint(event.clientX, event.clientY);
+    if (selection.focusNode === target.node && selection.focusOffset === target.offset) return;
+    selection.extend(target.node, target.offset);
+  }
+  handleEmoteDragEnd(event) {
+    this.hasMouseDown = false;
+    this.endEmoteDrag();
+  }
+  endEmoteDrag() {
+    this.emoteDragState = null;
+    document.removeEventListener("mousemove", this.handleEmoteDragMoveBound);
+    document.removeEventListener("mouseup", this.handleEmoteDragEndBound);
+  }
+  resolveSelectionTargetFromPoint(x, y) {
+    const { inputNode } = this;
+    const inputRect = inputNode.getBoundingClientRect();
+    let node = null;
+    let offset = 0;
+    const caretDocument = document;
+    if (typeof caretDocument.caretPositionFromPoint === "function") {
+      const position = caretDocument.caretPositionFromPoint(x, y);
+      if (position?.offsetNode) {
+        node = position.offsetNode;
+        offset = position.offset;
+      }
+    }
+    if (!node && typeof caretDocument.caretRangeFromPoint === "function") {
+      const range = caretDocument.caretRangeFromPoint(x, y);
+      if (range) {
+        node = range.startContainer;
+        offset = range.startOffset;
+      }
+    }
+    if (!node || node !== inputNode && !inputNode.contains(node)) {
+      return {
+        node: inputNode,
+        offset: y > inputRect.bottom || x > inputRect.right ? inputNode.childNodes.length : 0
+      };
+    }
+    const componentNode = Caret.getComponentFromNode(node);
+    if (componentNode && componentNode !== inputNode) {
+      const componentIndex = Array.from(inputNode.childNodes).indexOf(componentNode);
+      if (componentIndex === -1) return { node: inputNode, offset: 0 };
+      const componentRect = componentNode.getBoundingClientRect();
+      const beforeComponent = x < componentRect.left + componentRect.width / 2;
+      return { node: inputNode, offset: beforeComponent ? componentIndex : componentIndex + 1 };
+    }
+    return { node, offset };
   }
   handleKeyUp(event) {
     const { inputNode } = this;
@@ -20778,7 +20901,7 @@ var ContentEditableEditor = class {
     const selection = document.getSelection();
     if (!selection || !selection.rangeCount) return;
     const { focusNode } = selection;
-    if (focusNode?.parentElement?.classList.contains("ntv__input-component")) {
+    if (Caret.getComponentFromNode(focusNode)) {
       event.preventDefault();
       this.hasUnprocessedContentChanges = true;
       return this.insertText(" ");
@@ -20812,10 +20935,11 @@ var ContentEditableEditor = class {
     const { focusNode, focusOffset } = selection;
     const { inputNode } = this;
     const direction = event.key === "ArrowRight";
-    const isFocusInComponent = selection.focusNode?.parentElement?.classList.contains("ntv__input-component");
+    const focusComponentNode = Caret.getComponentFromNode(focusNode);
+    const isFocusInComponent = !!focusComponentNode;
     if (isFocusInComponent) {
-      const component = focusNode.parentElement;
-      const isRightSideOfComp = !focusNode.nextSibling;
+      const component = focusComponentNode;
+      const isRightSideOfComp = !focusNode.nextSibling || focusNode.parentElement !== component;
       if (!isRightSideOfComp && direction || isRightSideOfComp && !direction) {
         event.shiftKey ? selection.modify("extend", direction ? "forward" : "backward", "character") : selection.modify("move", direction ? "forward" : "backward", "character");
       } else if (isRightSideOfComp && direction) {
@@ -20970,13 +21094,14 @@ var ContentEditableEditor = class {
     const selection = document.getSelection();
     if (!selection || !selection.rangeCount) return error23("CORE", "EDITOR", "No ranges found in selection");
     const { focusNode, focusOffset } = selection;
-    if (focusNode === inputNode && focusOffset === 0) {
+    if (selection.isCollapsed && focusNode === inputNode && focusOffset === 0) {
       event.preventDefault();
       return;
     }
     let range = selection.getRangeAt(0);
-    if (range.startContainer.parentElement?.classList.contains("ntv__input-component")) {
-      this.adjustSelectionForceOutOfComponent(selection);
+    if (Caret.getComponentFromNode(range.startContainer) || Caret.getComponentFromNode(range.endContainer)) {
+      if (selection.isCollapsed) this.adjustSelectionForceOutOfComponent(selection);
+      else this.adjustSelection();
       range = selection.getRangeAt(0);
     }
     const { startContainer, endContainer, startOffset } = range;
@@ -21000,6 +21125,9 @@ var ContentEditableEditor = class {
       if (range.collapsed) range.setStartBefore(inputNode.childNodes[startOffset - 1]);
       rangeIncludesComponent = true;
     }
+    if (!rangeIncludesComponent && !range.collapsed && range.cloneContents().querySelector(".ntv__input-component")) {
+      rangeIncludesComponent = true;
+    }
     if (rangeIncludesComponent) {
       event.preventDefault();
       range.deleteContents();
@@ -21014,7 +21142,10 @@ var ContentEditableEditor = class {
     const selection = document.getSelection();
     if (!selection || !selection.rangeCount) return error23("CORE", "EDITOR", "No ranges found in selection");
     let range = selection.getRangeAt(0);
-    this.adjustSelectionForceOutOfComponent(selection);
+    if (Caret.getComponentFromNode(selection.focusNode) || Caret.getComponentFromNode(selection.anchorNode)) {
+      if (selection.isCollapsed) this.adjustSelectionForceOutOfComponent(selection);
+      else this.adjustSelection();
+    }
     range = selection.getRangeAt(0);
     const { startContainer, endContainer, collapsed, startOffset, endOffset } = range;
     const isEndContainerTheInputNode = endContainer === inputNode;
@@ -21037,6 +21168,9 @@ var ContentEditableEditor = class {
       if (range.collapsed) range.setEndAfter(inputNode.childNodes[endOffset]);
       rangeIncludesComponent = true;
     }
+    if (!rangeIncludesComponent && !collapsed && range.cloneContents().querySelector(".ntv__input-component")) {
+      rangeIncludesComponent = true;
+    }
     if (rangeIncludesComponent) {
       event.preventDefault();
       range.deleteContents();
@@ -21056,70 +21190,77 @@ var ContentEditableEditor = class {
     const { inputNode } = this;
     if (selection.isCollapsed) {
       const { startContainer, startOffset } = selection.getRangeAt(0);
-      if (!startContainer.parentElement?.classList.contains("ntv__input-component")) return;
-      const nextSibling = startContainer.nextSibling;
-      const prevSibling = startContainer.previousSibling;
-      if (!nextSibling && startOffset === 0) {
-        const prevZWSP = prevSibling?.previousSibling;
-        if (prevZWSP) selection.collapse(prevZWSP, 0);
-      } else if (startOffset === 1) {
-        const nextZWSP = nextSibling?.nextSibling;
-        if (nextZWSP) selection.collapse(nextZWSP, 1);
+      const componentNode = Caret.getComponentFromNode(startContainer);
+      if (!componentNode) return;
+      if (startContainer.nodeType === Node.TEXT_NODE && startContainer.parentElement === componentNode) {
+        const nextSibling = startContainer.nextSibling;
+        const prevSibling = startContainer.previousSibling;
+        if (!nextSibling && startOffset === 0) {
+          const prevZWSP = prevSibling?.previousSibling;
+          if (prevZWSP) selection.collapse(prevZWSP, 0);
+        } else if (startOffset === 1) {
+          const nextZWSP = nextSibling?.nextSibling;
+          if (nextZWSP) selection.collapse(nextZWSP, 1);
+        }
+        return;
       }
+      const componentIndex = Array.from(inputNode.childNodes).indexOf(componentNode);
+      if (componentIndex === -1) return;
+      selection.collapse(inputNode, componentIndex + 1);
     } else {
       const { focusNode, focusOffset, anchorNode, anchorOffset } = selection;
       const { hasMouseDown } = this;
-      const isFocusInComponent = focusNode?.parentElement?.classList.contains("ntv__input-component");
-      const isAnchorInComponent = anchorNode?.parentElement?.classList.contains("ntv__input-component");
-      let adjustedFocusOffset = null, adjustedAnchorOffset = null;
-      if (isFocusInComponent) {
-        const componentIndex = Array.from(inputNode.childNodes).indexOf(
-          focusNode?.parentElement
-        );
-        if (focusNode?.nextSibling) {
-          if (hasMouseDown) {
-            adjustedFocusOffset = componentIndex;
-          } else {
-            if (focusOffset === 0) {
-              adjustedFocusOffset = componentIndex;
-            } else {
-              adjustedFocusOffset = componentIndex + 1;
-            }
-          }
-        } else {
-          if (hasMouseDown) {
-            adjustedFocusOffset = componentIndex + 1;
-          } else {
-            if (focusOffset === 0) {
-              adjustedFocusOffset = componentIndex;
-            } else {
-              adjustedFocusOffset = componentIndex + 1;
-            }
-          }
+      const focusComponentNode = Caret.getComponentFromNode(focusNode);
+      const anchorComponentNode = Caret.getComponentFromNode(anchorNode);
+      const focusComponentIndex = focusComponentNode ? Array.from(inputNode.childNodes).indexOf(focusComponentNode) : -1;
+      const anchorComponentIndex = anchorComponentNode ? Array.from(inputNode.childNodes).indexOf(anchorComponentNode) : -1;
+      if (focusComponentIndex === -1 && anchorComponentIndex === -1) return;
+      let anchorIsBeforeFocus = true;
+      if (anchorNode && focusNode) {
+        try {
+          const anchorRange = document.createRange();
+          anchorRange.setStart(anchorNode, anchorOffset);
+          const focusRange = document.createRange();
+          focusRange.setStart(focusNode, focusOffset);
+          anchorIsBeforeFocus = anchorRange.compareBoundaryPoints(Range.START_TO_START, focusRange) <= 0;
+        } catch (err) {
         }
       }
-      if (isAnchorInComponent) {
-        const componentIndex = Array.from(inputNode.childNodes).indexOf(
-          anchorNode?.parentElement
-        );
-        if (anchorNode?.nextSibling) {
-          if (anchorOffset === 0) {
-            adjustedAnchorOffset = componentIndex;
+      let adjustedFocusOffset = null, adjustedAnchorOffset = null;
+      if (focusComponentIndex !== -1) {
+        const isComponentTextNode = focusNode?.nodeType === Node.TEXT_NODE && focusNode.parentElement === focusComponentNode;
+        if (isComponentTextNode) {
+          if (focusNode?.nextSibling) {
+            if (hasMouseDown) {
+              adjustedFocusOffset = focusComponentIndex;
+            } else {
+              adjustedFocusOffset = focusOffset === 0 ? focusComponentIndex : focusComponentIndex + 1;
+            }
           } else {
-            adjustedAnchorOffset = componentIndex + 1;
+            if (hasMouseDown) {
+              adjustedFocusOffset = focusComponentIndex + 1;
+            } else {
+              adjustedFocusOffset = focusOffset === 0 ? focusComponentIndex : focusComponentIndex + 1;
+            }
           }
         } else {
-          if (anchorOffset === 0) {
-            adjustedAnchorOffset = componentIndex;
-          } else {
-            adjustedAnchorOffset = componentIndex + 1;
-          }
+          adjustedFocusOffset = anchorIsBeforeFocus ? focusComponentIndex + 1 : focusComponentIndex;
+        }
+      }
+      if (anchorComponentIndex !== -1) {
+        const isComponentTextNode = anchorNode?.nodeType === Node.TEXT_NODE && anchorNode.parentElement === anchorComponentNode;
+        if (isComponentTextNode) {
+          adjustedAnchorOffset = anchorOffset === 0 ? anchorComponentIndex : anchorComponentIndex + 1;
+        } else {
+          adjustedAnchorOffset = anchorIsBeforeFocus ? anchorComponentIndex : anchorComponentIndex + 1;
         }
       }
       if (adjustedFocusOffset !== null && adjustedAnchorOffset !== null) {
         selection.setBaseAndExtent(inputNode, adjustedAnchorOffset, inputNode, adjustedFocusOffset);
       } else if (adjustedFocusOffset !== null) {
         selection.extend(inputNode, adjustedFocusOffset);
+      } else if (adjustedAnchorOffset !== null && focusNode) {
+        selection.setBaseAndExtent(inputNode, adjustedAnchorOffset, focusNode, focusOffset);
       }
     }
   }
@@ -21128,8 +21269,8 @@ var ContentEditableEditor = class {
     if (!selection || !selection.rangeCount) return;
     const { inputNode } = this;
     const { focusNode, focusOffset } = selection;
-    const componentNode = focusNode?.parentElement;
-    if (!componentNode || !componentNode.classList.contains("ntv__input-component")) {
+    const componentNode = Caret.getComponentFromNode(focusNode);
+    if (!componentNode) {
       return;
     }
     const range = selection.getRangeAt(0);
@@ -21173,9 +21314,14 @@ var ContentEditableEditor = class {
     }
     let range;
     if (selection.rangeCount) {
+      const currentRange = selection.getRangeAt(0);
+      if (Caret.getComponentFromNode(currentRange.startContainer) || Caret.getComponentFromNode(currentRange.endContainer)) {
+        if (selection.isCollapsed) this.adjustSelectionForceOutOfComponent(selection);
+        else this.adjustSelection();
+      }
       const { focusNode, anchorNode } = selection;
-      const componentNode = focusNode?.parentElement;
-      if (focusNode && componentNode && componentNode.classList.contains("ntv__input-component")) {
+      const componentNode = Caret.getComponentFromNode(focusNode);
+      if (focusNode && componentNode) {
         const componentIndex = Array.from(inputNode.childNodes).indexOf(componentNode);
         if (focusNode.nextSibling) {
           if (selection.isCollapsed) {
@@ -21228,9 +21374,14 @@ var ContentEditableEditor = class {
       return;
     }
     const { inputNode } = this;
+    const currentRange = selection.getRangeAt(0);
+    if (Caret.getComponentFromNode(currentRange.startContainer) || Caret.getComponentFromNode(currentRange.endContainer)) {
+      if (selection.isCollapsed) this.adjustSelectionForceOutOfComponent(selection);
+      else this.adjustSelection();
+    }
     const { focusNode, focusOffset } = selection;
-    const componentNode = focusNode?.parentElement;
-    if (focusNode && componentNode && componentNode.classList.contains("ntv__input-component")) {
+    const componentNode = Caret.getComponentFromNode(focusNode);
+    if (focusNode && componentNode) {
       const componentIndex = Array.from(inputNode.childNodes).indexOf(componentNode);
       if (focusNode.nextSibling) {
         if (selection.isCollapsed) {
@@ -21276,9 +21427,14 @@ var ContentEditableEditor = class {
       this.hasUnprocessedContentChanges = true;
       return;
     }
+    const currentRange = selection.getRangeAt(0);
+    if (Caret.getComponentFromNode(currentRange.startContainer) || Caret.getComponentFromNode(currentRange.endContainer)) {
+      if (selection.isCollapsed) this.adjustSelectionForceOutOfComponent(selection);
+      else this.adjustSelection();
+    }
     const { focusNode, focusOffset } = selection;
-    const componentNode = focusNode?.parentElement;
-    if (focusNode && componentNode && componentNode.classList.contains("ntv__input-component")) {
+    const componentNode = Caret.getComponentFromNode(focusNode);
+    if (focusNode && componentNode) {
       const componentIndex = Array.from(inputNode.childNodes).indexOf(componentNode);
       if (focusNode.nextSibling) {
         if (selection.isCollapsed) {
@@ -23715,7 +23871,7 @@ var KickUserInterface = class extends AbstractUserInterface {
     const { abortController } = this;
     const abortSignal = abortController.signal;
     const footerSelector = "#chatroom-footer > .z-common:not(.absolute)";
-    const footerBottomBarSelector = `${footerSelector} > div.flex > .flex.items-center > div.ml-auto`;
+    const footerBottomBarSelector = `${footerSelector} div:has(> button[aria-label="Chat settings"]), ${footerSelector} div.ml-auto.flex.items-center`;
     waitForElements([footerBottomBarSelector], 15e3, abortSignal).then((foundElements) => {
       if (this.session.isDestroyed) return;
       const [kickFooterBottomBarEl] = foundElements;
@@ -24152,24 +24308,25 @@ var KickUserInterface = class extends AbstractUserInterface {
     Array.from(document.getElementsByClassName("ntv__submit-button")).forEach((element) => {
       element.remove();
     });
-    const submitButtonEl = this.elm.submitButton = document.createElement("button");
-    submitButtonEl.classList.add("ntv__submit-button", "disabled");
-    submitButtonEl.textContent = "Chat";
+    const submitButtonEl = this.elm.submitButton = kickSubmitButtonEl.cloneNode(true);
+    submitButtonEl.removeAttribute("id");
+    submitButtonEl.classList.add("ntv__submit-button");
     this.elm.originalSubmitButton = kickSubmitButtonEl;
     kickSubmitButtonEl.before(submitButtonEl);
+    const kickSubmitButtonEmptyClasses = ["invisible", "w-0", "overflow-hidden", "opacity-0"];
+    const syncSubmitButtonEmptyState = (isEmpty2) => {
+      for (const className of kickSubmitButtonEmptyClasses) {
+        submitButtonEl.classList.toggle(className, isEmpty2);
+      }
+    };
+    syncSubmitButtonEmptyState(inputController.contentEditableEditor.isInputEmpty());
     submitButtonEl.addEventListener(
       "click",
       (event) => this.submitButtonPriorityEventTarget.dispatchEvent(event)
     );
     this.submitButtonPriorityEventTarget.addEventListener("click", 10, () => this.submitInput(false));
     inputController.addEventListener("is_empty", 10, (event) => {
-      if (event.detail.isEmpty) {
-        submitButtonEl.setAttribute("disabled", "");
-        submitButtonEl.classList.add("disabled");
-      } else {
-        submitButtonEl.removeAttribute("disabled");
-        submitButtonEl.classList.remove("disabled");
-      }
+      syncSubmitButtonEmptyState(event.detail.isEmpty);
     });
     let panicCounter = 0;
     const resetPanicCounter = () => {
@@ -24195,7 +24352,9 @@ var KickUserInterface = class extends AbstractUserInterface {
         const kickSubmitButtonEl2 = document.querySelector(submitButtonSelector);
         if (kickSubmitButtonEl2) {
           log28("KICK", "UI", "Footer bottom bar found, reinjecting emote menu button..");
+          this.elm.originalSubmitButton = kickSubmitButtonEl2;
           kickSubmitButtonEl2.before(submitButtonEl);
+          syncSubmitButtonEmptyState(inputController.contentEditableEditor.isInputEmpty());
           panicCounter++;
           schedulePanicReset();
         }
@@ -28038,7 +28197,7 @@ var BotrixExtension = class extends Extension {
 var logger39 = new Logger();
 var { log: log38, info: info36, error: error39 } = logger39.destruct();
 var NipahClient = class {
-  VERSION = "1.5.120";
+  VERSION = "1.5.121";
   ENV_VARS = {
     LOCAL_RESOURCE_ROOT: "http://localhost:3010/",
     // GITHUB_ROOT: 'https://github.com/Xzensi/NipahTV/raw/master',
